@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Glowing Cat's Cradle ✨</title>
+    <style>
+        body { margin:0; overflow:hidden; background:#000; font-family:monospace; }
+        #container { position:relative; width:100vw; height:100vh; }
+        #webcam { 
+            position:absolute; top:0; left:0; width:100%; height:100%; 
+            object-fit:cover; transform:scaleX(-1); opacity:0.18; 
+        }
+        canvas { position:absolute; top:0; left:0; width:100%; height:100%; }
+        #info {
+            position:absolute; top:10px; left:10px; color:#88ffff; 
+            text-shadow:0 0 15px #88ffff; z-index:10;
+            background:rgba(0,0,0,0.6); padding:12px; border-radius:8px;
+        }
+        #status {
+            position:absolute; bottom:10px; left:10px; color:#88ff88; 
+            background:rgba(0,0,0,0.6); padding:8px; border-radius:8px; z-index:10;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <video id="webcam" autoplay playsinline muted></video>
+        <canvas id="canvas"></canvas>
+    </div>
+    <div id="info">
+        Raise both hands 👋<br>
+        Move slowly → Beautiful glowing strings ✨<br>
+        Touch fingertips → Magic sparks!
+    </div>
+    <div id="status">Loading...</div>
+
+    <script type="module">
+        import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+        const video = document.getElementById('webcam');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const statusEl = document.getElementById('status');
+
+        let handLandmarker = null;
+        let W = 960, H = 540; // Lower resolution for smoothness
+        let hands = [];
+        let ropes = [];
+        let particles = [];
+        let lastDetection = 0;
+
+        // Soft glowing colors
+        const glowColors = ['#aaffff', '#ff99ff', '#99ffcc', '#ffee99', '#cc99ff'];
+
+        class Particle {
+            constructor(x, y, hue) {
+                this.x = x; this.y = y;
+                this.vx = (Math.random()-0.5)*6;
+                this.vy = (Math.random()-0.5)*6 - 1.5;
+                this.life = 55 + Math.random()*35;
+                this.hue = hue;
+                this.size = 4 + Math.random()*3;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.12;
+                this.life--;
+                this.size *= 0.975;
+            }
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.life / 70;
+                ctx.fillStyle = `hsl(${this.hue}, 100%, 85%)`;
+                ctx.shadowBlur = 25;
+                ctx.shadowColor = `hsl(${this.hue}, 100%, 95%)`;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        class Rope {
+            constructor(a, b) {
+                this.points = [];
+                this.segments = 12;           // Reduced for performance
+                this.stiffness = 0.92;
+                this.hue = Math.random() * 360;
+                
+                for(let i = 0; i <= this.segments; i++) {
+                    const t = i / this.segments;
+                    this.points.push({
+                        x: a.x * (1-t) + b.x * t,
+                        y: a.y * (1-t) + b.y * t,
+                        oldx: a.x * (1-t) + b.x * t,
+                        oldy: a.y * (1-t) + b.y * t,
+                        pinned: i===0 || i===this.segments
+                    });
+                }
+                this.start = a;
+                this.end = b;
+            }
+
+            update() {
+                if(this.start && this.end) {
+                    this.points[0].x = this.start.x;
+                    this.points[0].y = this.start.y;
+                    this.points[this.points.length-1].x = this.end.x;
+                    this.points[this.points.length-1].y = this.end.y;
+                }
+
+                // Verlet + gravity
+                for(let p of this.points) {
+                    if(p.pinned) continue;
+                    const vx = (p.x - p.oldx) * 0.88;
+                    const vy = (p.y - p.oldy) * 0.88;
+                    p.oldx = p.x; p.oldy = p.y;
+                    p.x += vx;
+                    p.y += vy + 0.28; // soft sag
+                }
+
+                // Constraints - fewer iterations
+                for(let iter = 0; iter < 5; iter++) {
+                    for(let i = 0; i < this.points.length-1; i++) {
+                        const p1 = this.points[i];
+                        const p2 = this.points[i+1];
+                        const dx = p2.x - p1.x;
+                        const dy = p2.y - p1.y;
+                        const dist = Math.hypot(dx, dy) || 1;
+                        const diff = (dist - 13) / dist;
+                        const tx = dx * diff * this.stiffness * 0.5;
+                        const ty = dy * diff * this.stiffness * 0.5;
+
+                        if(!p1.pinned) { p1.x += tx; p1.y += ty; }
+                        if(!p2.pinned) { p2.x -= tx; p2.y -= ty; }
+                    }
+                }
+            }
+
+            draw() {
+                // Main thick glowing line
+                ctx.strokeStyle = `hsl(${this.hue}, 80%, 75%)`;
+                ctx.lineWidth = 6;
+                ctx.shadowBlur = 35;
+                ctx.shadowColor = `hsl(${this.hue}, 90%, 95%)`;
+                ctx.lineJoin = ctx.lineCap = "round";
+
+                ctx.beginPath();
+                ctx.moveTo(this.points[0].x, this.points[0].y);
+                for(let i = 1; i < this.points.length; i++) {
+                    ctx.lineTo(this.points[i].x, this.points[i].y);
+                }
+                ctx.stroke();
+
+                // Extra soft glow layer
+                ctx.lineWidth = 2.5;
+                ctx.shadowBlur = 55;
+                ctx.stroke();
+            }
+        }
+
+        async function init() {
+            try {
+                statusEl.textContent = "Loading Glowing Magic...";
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+                );
+                handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                    baseOptions: {
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO",
+                    numHands: 2
+                });
+                startCamera();
+            } catch(e) {
+                console.error(e);
+                statusEl.textContent = "Failed to load. Check console (F12)";
+            }
+        }
+
+        async function startCamera() {
+            const stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: 960, height: 540, facingMode: "user" }
+            });
+            video.srcObject = stream;
+        }
+
+        function getLandmark(landmarks, index) {
+            const p = landmarks[index];
+            return { x: (1 - p.x) * W, y: p.y * H };
+        }
+
+        function createSparks(x, y, count, hue) {
+            for(let i = 0; i < count; i++) {
+                particles.push(new Particle(x, y, hue));
+            }
+        }
+
+        function loop(timestamp) {
+            ctx.clearRect(0, 0, W, H);
+
+            // Detect hands less frequently for better performance
+            if (handLandmarker && timestamp - lastDetection > 30) {
+                try {
+                    const results = handLandmarker.detectForVideo(video, timestamp);
+                    hands = results.landmarks || [];
+                    lastDetection = timestamp;
+                } catch(e) {}
+            }
+
+            ropes = [];
+
+            if (hands.length >= 2) {
+                const left = hands[0];
+                const right = hands[1] || hands[0];
+
+                const leftTips = [4,8,12,16,20].map(i => getLandmark(left, i));
+                const rightTips = [4,8,12,16,20].map(i => getLandmark(right, i));
+
+                for(let i = 0; i < leftTips.length; i++) {
+                    const a = leftTips[i];
+                    const b = rightTips[(i + 2) % 5];
+                    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+
+                    if (dist < 450 && dist > 25) {
+                        ropes.push(new Rope(a, b));
+                    }
+                    if (dist < 38) {
+                        createSparks((a.x + b.x)/2, (a.y + b.y)/2, 16, (timestamp/10) % 360);
+                    }
+                }
+            }
+
+            // Update & Draw
+            ropes.forEach(r => { r.update(); r.draw(); });
+
+            for(let i = particles.length-1; i >= 0; i--) {
+                particles[i].update();
+                particles[i].draw();
+                if(particles[i].life <= 0) particles.splice(i, 1);
+            }
+
+            // Soft glowing hand dots
+            for(let hand of hands) {
+                for(let i = 0; i < hand.length; i += 2) { // skip some for speed
+                    const p = getLandmark(hand, i);
+                    ctx.save();
+                    ctx.shadowBlur = 28;
+                    ctx.shadowColor = glowColors[i % glowColors.length];
+                    ctx.fillStyle = "#ffffff";
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, 5.5, 0, Math.PI*2);
+                    ctx.fill();
+                    ctx.restore();
+                }
+            }
+
+            statusEl.textContent = `Hands: ${hands.length} | Particles: ${particles.length}`;
+            requestAnimationFrame(loop);
+        }
+
+        video.addEventListener('loadeddata', () => {
+            W = video.videoWidth || 960;
+            H = video.videoHeight || 540;
+            canvas.width = W;
+            canvas.height = H;
+            requestAnimationFrame(loop);
+        });
+
+        init().catch(console.error);
+    </script>
+</body>
+</html>
